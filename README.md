@@ -1,199 +1,264 @@
 # Telos Lang
 
-### Zero-Trust Policy-as-Code Compiler with Formal Verification
+### A Research Prototype for Policy-as-Code and Systems Security
 
 <p align="center">
   <img src="https://img.shields.io/badge/Language-Rust-orange?style=for-the-badge&logo=rust" />
-  <img src="https://img.shields.io/badge/Backend-LLVM%20%2F%20BPF-blueviolet?style=for-the-badge" />
-  <img src="https://img.shields.io/badge/Verification-Z3%20SMT-00b894?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/Backend-LLVM-blueviolet?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/Research-Z3%20%2F%20BPF-00b894?style=for-the-badge" />
   <img src="https://img.shields.io/badge/Version-0.1.0--rc1-blue?style=for-the-badge" />
   <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" />
 </p>
 
 [![CI](https://github.com/nevinshine/telos-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/nevinshine/telos-lang/actions/workflows/ci.yml)
 
-Telos is a strictly typed, policy-as-code systems language structured for zero-trust Linux environments. It generates formally-verified, fail-closed Linux executables containing embedded eBPF LSM sandboxes directly from your source — unifying application logic with formally-verified Linux kernel security capabilities natively.
+> [!NOTE]
+> **Project Status: FROZEN — December 2026**
+>
+> Telos Lang is preserved as a research prototype. Active development has been paused as the research focus moves toward Linux kernel security and operating-system security.
+>
+> This repository documents the `v0.1.0-rc1` research implementation. Some architectural features remain experimental or represent intended design goals. It is not a production-ready compiler, security runtime, or enforcement system.
 
 ---
 
-## What is Telos Lang? (The Simple Version)
+## What is Telos Lang?
 
-Traditional systems languages (C, Rust, Go) separate security from code. You write the application, then bolt on external enforcement layers like AppArmor, SELinux, or Kubernetes policies as an afterthought.
+Telos is an experimental, strongly typed systems-language project exploring how application logic and security policies could be expressed together.
 
-**Telos embeds security directly into the language.** When you write a Telos program, you declare _what the program intends to do_ alongside the logic itself. The compiler then:
+Traditional systems software commonly separates application logic from security enforcement. Developers write an application and configure external mechanisms such as Linux Security Modules, SELinux, AppArmor, or other policy systems separately.
 
-1. **Translates** your intent into exact kernel security rules (eBPF-LSM hooks)
-2. **Proves** those rules are formally safe using the Z3 theorem prover
-3. **Embeds** the verified rules directly into the compiled binary
-4. **Enforces** a fail-closed bootstrap — if the kernel rejects the security sandbox, the binary self-aborts before `main()` even executes
+Telos explores a different approach: declaring security-related information alongside program logic and investigating how compiler infrastructure could translate those declarations into system-level enforcement components.
 
-A Telos binary **cannot structurally execute its internal logic without its required kernel security matrix.**
+The prototype explores several areas:
 
-> [!IMPORTANT]
-> Telos is not a general-purpose language with a massive standard library. It is designed strictly for high-security wedge code — policy-carrying executables that must prove their safety before the first instruction runs.
+- A custom `.telos` language and parser.
+- Security labels and information-flow checking.
+- Intent declarations for policy-oriented programs.
+- LLVM-based code-generation paths.
+- Experimental eBPF LSM and XDP code generation.
+- Z3-backed constraint checking.
+- Experimental RISC-V code generation and hypervisor-related interfaces.
+
+**Telos is a research experiment, not a general-purpose programming language or a production security compiler.**
 
 ---
 
-## How It Works (Technical Deep Dive)
+## Project Status and Current Implementation
 
-Telos is powered by a **Dual-Target LLVM IR Pipeline**, a **static Information Flow Control (IFC) lattice**, and **Microsoft Z3 SMT formal verification**.
+The repository contains several compiler and code-generation components, but they do not currently form a complete end-to-end host-plus-kernel compilation pipeline.
 
-### Architecture
+The following describes the actual CLI paths in the current source.
+
+| Command | Current behaviour | Output |
+|---|---|---|
+| `new` | Creates a basic `.telos` source template | A `.telos` file |
+| `check` | Parses the source and runs the IFC type checker | Validation result |
+| `verify` | Runs IFC checking and generates the experimental BPF sandbox object | `bpf_sandbox.o` |
+| `build` | Runs IFC checking, an experimental resource-state check, and the RISC-V host code-generation path | `output.o` |
+
+### Important implementation boundaries
+
+**`telosc verify`**
+
+The command initializes the BPF target and invokes the BPF sandbox code generator. The generated object includes experimental LSM and XDP code-generation components.
+
+The BPF-specific SMT verification block inside `bpf.rs` is currently disabled. Consequently, a successful `verify` invocation should not be interpreted as a completed formal proof of the generated BPF programs.
+
+The command also does not load or attach the generated programs to the running kernel.
+
+**`telosc build`**
+
+The current build path initializes the `riscv64-unknown-elf` target and emits a RISC-V object file.
+
+It passes an empty BPF-hook list to the host code generator and explicitly skips eBPF generation in this path. Therefore, the current `build` command does not produce the unified x86-64/AArch64 host executable with embedded BPF sandbox described in the original architecture.
+
+The host code generator also supports only a limited subset of the language's statements and expressions.
+
+**Z3 verification**
+
+Z3 is used in the prototype's information-flow constraints and in an experimental resource-state model. The latter is limited to a small set of operations, including `socket_open` and `socket_close`. It is not a general proof of program correctness, memory safety, or arbitrary execution paths.
+
+---
+
+## Current Architecture
+
+The following diagram represents the implemented CLI paths rather than the original intended end-to-end design.
 
 ```mermaid
-graph TD
-    classDef parserSpace fill:#1e1e1e,stroke:#3776AB,stroke-width:2px,color:#fff
-    classDef irSpace fill:#1e1e1e,stroke:#D22128,stroke-width:2px,color:#fff
-    classDef verifySpace fill:#1e1e1e,stroke:#E5C07B,stroke-width:2px,color:#fff
-    classDef emitSpace fill:#1e1e1e,stroke:#00ADD8,stroke-width:2px,color:#fff
-    classDef kernelSpace fill:#1e1e1e,stroke:#98C379,stroke-width:2px,color:#fff
+flowchart TD
+    A[".telos Source File"] --> B["Lexer and Parser"]
+    B --> C["Abstract Syntax Tree"]
 
-    subgraph Frontend ["Telos Frontend"]
-        SRC[".telos Source File"] -->|Lexer + Parser| AST["Abstract Syntax Tree"]
-        AST -->|typecheck.rs| IFC["IFC Lattice Check"]
-        IFC -->|Secret/Public/Tainted| VERIFIED_AST["Verified AST"]
-    end
+    C --> D["IFC Type Checker"]
 
-    subgraph Dual_Target ["Dual-Target LLVM IR Pipeline"]
-        VERIFIED_AST -->|codegen/host.rs| HOST["Host IR (x86_64)"]
-        VERIFIED_AST -->|codegen/bpf.rs| BPF["BPF IR (bpf-unknown-none)"]
-        VERIFIED_AST -->|codegen/xdp.rs| XDP["XDP IR (NIC-level)"]
-    end
+    D --> E["telosc check"]
+    D --> F["telosc verify"]
+    D --> G["telosc build"]
 
-    subgraph Verification ["Z3 SMT Formal Verification"]
-        BPF -->|verify_smt.rs| Z3["Z3 Theorem Prover"]
-        Z3 -->|SAT = Abort| FAIL(("Compilation FAIL"))
-        Z3 -->|UNSAT = Safe| SAFE["Verified BPF Bytecode"]
-    end
+    F --> H["Experimental BPF Code Generation"]
+    H --> I["bpf_sandbox.o"]
 
-    subgraph Bootstrap ["Fail-Closed Bootstrap"]
-        HOST --> ELF["Host ELF Binary"]
-        SAFE -->|Embed in .rodata| ELF
-        ELF -->|llvm.global_ctors| INIT[".init Bootstrap Injector"]
-        INIT -->|bpf_prog_load| KERNEL["Linux Kernel"]
-        KERNEL -->|Rejected| ABORT(("abort() before main"))
-        KERNEL -->|Accepted| RUN["main() executes"]
-    end
-
-    subgraph Runtime ["Kernel Enforcement"]
-        RUN -.->|LSM hooks active| LSM1("lsm/socket_connect")
-        RUN -.->|LSM hooks active| LSM2("lsm/file_open")
-        LSM1 -.->|Deny/Allow| GATE1(("EPERM"))
-        LSM2 -.->|Deny/Allow| GATE2(("EPERM"))
-    end
-
-    class SRC,AST,IFC,VERIFIED_AST parserSpace
-    class HOST,BPF,XDP irSpace
-    class Z3,FAIL,SAFE verifySpace
-    class ELF,INIT,KERNEL,ABORT,RUN emitSpace
-    class LSM1,LSM2,GATE1,GATE2 kernelSpace
+    G --> J["Experimental Z3 Resource-State Check"]
+    J --> K["RISC-V Host Code Generation"]
+    K --> L["output.o"]
 ```
 
-### The Dual-Target IR Pipeline
-
-Traditional systems languages compile to a single target. Telos synthesizes **two architectures in one unified pass**:
-
-**1. Host Execution (User-Space LLVM IR)**
-- Application logic compiled into x86_64 or AArch64 machine code via the `inkwell` LLVM wrapper
-- Standard program flow, variables, functions, I/O
-
-**2. Sandbox Generation (BPF LLVM IR)**
-- Capability definitions (`intent` blocks) recursively lowered into `BPF_PROG_TYPE_LSM` eBPF bytecode
-- Targets specific Linux Security Module hook points (`socket_connect`, `file_open`, `bprm_check_security`)
-- Capabilities automatically mapped into BPF hash maps
-
-### The Fail-Closed Bootstrap Injector
-
-The generated eBPF bytecode array is dynamically linked into the host ELF `.rodata` section. Telos uses `llvm.global_ctors` to synthesize a low-level `.init` preamble that issues raw `bpf(BPF_PROG_LOAD)` syscalls before `main()` execution.
-
-> [!CAUTION]
-> If the Linux kernel rejects the internal LSM eBPF sandbox, the binary unconditionally aborts. A Telos binary cannot structurally execute its internal logic without its required kernel security matrix. The abort manifests as `Illegal instruction (core dumped)` prior to `main()` executing.
+The original architecture explored a unified compilation model in which application logic and kernel security policy would be compiled together. That integration remains a research direction rather than a completed feature of the current CLI.
 
 ---
 
-## Information Flow Control (IFC) Lattice
+## Information Flow Control (IFC)
 
-Telos guarantees non-interference and strictly isolates data trajectories through a transparent, zero-cost security lattice integrated directly into the semantic AST.
+One of the central research areas in Telos is integrating security labels into the language's type-checking process.
 
-### Explicit Data-Flow Control
+The prototype defines three security labels:
 
-Variables are annotated using architectural security wrappers: `Secret<T>`, `Tainted<T>`, and `Public<T>`.
+| Label | Intended meaning |
+|---|---|
+| `Public` | Publicly accessible data |
+| `Tainted` | Data requiring additional tracking |
+| `Secret` | Sensitive data |
+
+The type checker evaluates label relationships and checks whether data flows violate the declared security boundaries.
+
+### Explicit data-flow checking
+
+Variables can be declared with security-aware types.
 
 ```rust
 fn core_evaluation() -> Void {
     let critical_token: Secret<String> = "/etc/shadow";
-    
-    // [TELOS FATAL]: ExplicitLeak("Cannot flow Secret data
-    //   into Public sink in assignment 'external_socket'")
+
+    // Intended to be rejected by the IFC checker.
     let external_socket: Public<String> = critical_token;
 }
 ```
 
-### Implicit Context Boundaries (Program Dependence Graphs)
+The type checker evaluates the relationship between the source and destination labels and reports an explicit-flow violation when a more restricted value is assigned to a less restricted destination.
 
-Conditional jumps bind their enclosed scope variables. The `typecheck.rs` evaluation model evaluates the structural ceiling via a dynamic Program Counter (PC) stack to prevent indirect leaks:
+### Implicit control-flow checking
+
+The prototype also maintains a program-counter security context while processing conditional and loop bodies.
+
+This is intended to detect cases where a secret condition influences a public variable through control flow.
 
 ```rust
 fn implicit_leak() -> Void {
     let internal_eval: Secret<I64> = 1;
     let outbound_telemetry: Public<I64> = 0;
-    
-    // Pushing Secret context onto the local PC evaluation stack
+
     if internal_eval {
-        // [TELOS FATAL]: ImplicitLeak("Cannot flow Secret data
-        //   into Public sink in assignment 'outbound_telemetry'")
-        outbound_telemetry = 1; 
+        // Intended to be rejected because the assignment
+        // occurs inside a Secret-controlled context.
+        outbound_telemetry = 1;
     }
 }
 ```
 
-### Data Declassification Boundaries
+The implementation uses a security-label environment and a control-context stack to construct label constraints.
 
-`Secret` strings are permanently locked to the execution boundary. They can only be declassified via compiler-whitelisted algorithms:
+These checks cover the constructs handled by the current frontend. They should not be interpreted as a proof of complete non-interference for arbitrary programs.
+
+### Declassification
+
+The prototype includes a `declassify` expression with an algorithm-name whitelist.
+
+The current whitelist includes:
+
+- SHA-256
+- SHA-384
+- SHA-512
+- AES-GCM
+- AES-256-GCM
+- HMAC-SHA256
+- ChaCha20-Poly1305
+- Ed25519
+
+Example:
 
 ```rust
 fn declassify_example() -> Void {
     let token: Secret<String> = "API_KEY_12345";
-    
-    // Permitted: SHA-256 is whitelisted for declassification
+
     let hash: Public<String> = declassify(token, "SHA-256");
-    
-    // Blocked: raw declassification is never permitted
-    let raw: Public<String> = token;  // FATAL
 }
 ```
 
----
-
-## Z3 SMT Formal Verification
-
-During compilation within `verify_smt.rs`, the generated LLVM Basic Blocks representing the eBPF LSM hooks are statically modeled as Bit-Vector representations. Before the BPF sandbox array is serialized, the Z3 SMT Theorem Prover calculates all operational CFG branching constraints to prove:
-
-| Property | Z3 Constraint | Failure Mode |
-|:---------|:-------------|:-------------|
-| Division-by-Zero Safety | Denominator != 0 for all division ops | Compilation abort |
-| Restricted Shift Ranges | Shift amount < bit-width for all shifts | Compilation abort |
-| Pointer Arithmetic Bounds | All GEP offsets within allocation bounds | Compilation abort |
-| Valid LSM Return Values | Return is `0` (success) or `-EPERM` (deny) | Compilation abort |
-
-> [!NOTE]
-> If the Z3 model evaluates to `SAT` (a violating sequence is computationally possible), compilation aborts. The bytecode is never emitted. Only `UNSAT` (no violation exists) allows the pipeline to proceed.
+**Implementation limitation:** the current type checker validates the supplied algorithm name and changes the resulting security label. This is not an implementation of the cryptographic operation itself, nor does it prove that the data has actually been transformed securely.
 
 ---
 
-## Features
+## Experimental BPF and XDP Code Generation
 
-| Feature | Description |
-|:--------|:-----------|
-| Dual-Target IR Pipeline | Synthesizes x86_64 host + BPF kernel code in one unified pass |
-| Static IFC Lattice | Zero-cost `Secret<T>` / `Public<T>` / `Tainted<T>` with implicit leak detection |
-| Z3 SMT Verification | Mathematical proof of memory safety and structural adherence before compilation |
-| Fail-Closed Bootstrap | `llvm.global_ctors` injector — binary self-aborts if kernel rejects sandbox |
-| Cryptographic Declassification | `Secret` data only exits via SHA-256 or AES-GCM whitelisted algorithms |
-| Semantic LSM Intent Extraction | `intent` blocks map directly to BPF hash maps and LSM hooks |
-| Pipelock MCP Synchronization | eBPF ringbuffer streaming to JSON-RPC consumer for MCP telemetry |
-| AARM Forensic Receipts | SipHash-2-4 IR generation for tamper-evident Autonomous Action compliance |
-| Hyperion XDP Bridge | `BPF_PROG_TYPE_XDP` code generation for hardware-level NIC drops |
+The repository contains LLVM-based code-generation components for Linux BPF.
+
+### BPF LSM
+
+The BPF generator contains experimental code for LSM hook sections including:
+
+- `lsm/socket_connect`
+- `lsm/file_open`
+
+It also defines prototype BPF maps and a ring buffer structure for event reporting.
+
+The current implementation has important limitations:
+
+- Intent declarations are not yet translated into populated enforcement policies by the BPF generator.
+- The `emit_sandbox` implementation currently does not use its intent input.
+- Some hook logic uses placeholder data extraction rather than a complete production implementation.
+- Generated BPF objects are not automatically loaded or attached by the `verify` command.
+- The BPF-specific SMT verification block remains disabled.
+
+### XDP
+
+The repository also contains an experimental XDP bridge generator.
+
+It explores packet parsing and map-based allow/drop decisions through an XDP program section.
+
+This component is a code-generation prototype. It is not a validated, production-ready network enforcement dataplane.
+
+---
+
+## Z3 and Constraint Checking
+
+Z3 is used in the prototype's security-analysis components.
+
+### IFC constraints
+
+The type checker represents security labels as ordered values and constructs constraints for assignments, return values, and control-flow contexts.
+
+These constraints are evaluated using Z3.
+
+### Experimental resource-state model
+
+The `verify_smt.rs` module contains a resource-state model that tracks operations such as:
+
+- `socket_open`
+- `socket_close`
+
+The model attempts to check a closed-resource invariant when a function exits.
+
+This is a narrow experimental model. It does not establish general temporal correctness, prove all execution paths, or verify arbitrary LLVM basic blocks.
+
+### BPF verification status
+
+The BPF-specific SMT verification implementation in `bpf.rs` is currently commented out. A successful `telosc verify` run therefore does not establish that every generated BPF instruction or hook has been formally verified.
+
+---
+
+## Additional Research Components
+
+The repository contains several other experimental components.
+
+| Component | Research purpose | Current scope |
+|---|---|---|
+| `bootstrap.rs` | Explore embedding and loading BPF programs during initialization | Prototype implementation; current build path supplies no BPF hooks |
+| `pipelock.rs` | Explore event synchronization and MCP-oriented telemetry | Experimental |
+| `aarm_crypto.rs` | Explore SipHash-based forensic receipt generation | Experimental |
+| `heki/` | Explore hypervisor-facing integration | Experimental |
+| `xdp.rs` | Explore XDP code generation | Experimental |
+
+These components document research directions and implementation experiments. Their presence does not imply a complete or validated integrated system.
 
 ---
 
@@ -201,214 +266,263 @@ During compilation within `verify_smt.rs`, the generated LLVM Basic Blocks repre
 
 ### Prerequisites
 
-- Rust Toolchain (stable)
-- LLVM 15+ (for `inkwell` LLVM wrapper)
-- Z3 SMT Solver (via system package manager)
-- Linux Kernel >= 5.15 (eBPF LSM support required)
-- `sudo` / `CAP_BPF` for loading eBPF programs
+- Rust stable toolchain
+- LLVM 15 development toolchain
+- A compatible C/C++ build environment
+- Linux is the recommended development environment
 
-### 5-Minute Quickstart
+The compiler uses `inkwell` with the LLVM 15 feature and the Rust Z3 binding with static linking enabled.
+
+### Clone the repository
 
 ```bash
-# 1. Clone the repository
 git clone https://github.com/nevinshine/telos-lang.git
 cd telos-lang/telosc
-
-# 2. Build the compiler pipeline
-cargo build
-
-# 3. Compile & Run the demonstration sandbox (root required for BPF)
-sudo cargo run tests/hello_world.telos
 ```
 
-> [!WARNING]
-> `sudo` is required to attach the compiled eBPF LSM sandboxes to the kernel. If `CAP_BPF` is missing, the binary executes a strict fail-closed trap and aborts instantly.
-
-### CLI Commands
+### Build the compiler
 
 ```bash
-telosc new <name>       # Create a new Telos project
-telosc check <file>     # Parse and type-check without compilation
-telosc verify <file>    # Run Z3 formal verification only
-telosc build <file>     # Full compilation pipeline
+cargo build
 ```
+
+### Run the CLI
+
+```bash
+# Create a new policy source file
+cargo run -- new example
+
+# Parse and run the IFC type checker
+cargo run -- check tests/hello_world.telos
+
+# Run the experimental BPF code-generation path
+cargo run -- verify tests/hello_world.telos
+
+# Run the experimental RISC-V build path
+cargo run -- build tests/hello_world.telos
+```
+
+### Generated artifacts
+
+Depending on the command and its execution path:
+
+| Artifact | Description |
+|---|---|
+| `bpf_sandbox.o` | Experimental BPF object generated by the `verify` path |
+| `output.o` | RISC-V-targeted object generated by the `build` path |
+
+These are object files, not a complete deployed application and kernel-enforcement system.
+
+Root privileges are not required for the current compiler commands. The current CLI does not attach the generated BPF programs to the running kernel.
 
 ---
 
-## Demonstrations
+## Demonstration Scripts
 
-### Demo 1: Information Flow Control
+The repository preserves three original demonstration scripts:
 
 ```bash
 ./demo_1_ifc.sh
-```
-Demonstrates the IFC lattice catching both explicit and implicit data leaks at compile time.
-
-### Demo 2: Z3 Formal Verification
-
-```bash
 ./demo_2_z3.sh
-```
-Shows the Z3 SMT solver proving memory safety constraints on the generated eBPF basic blocks.
-
-### Demo 3: BPF Sandbox Loading
-
-```bash
 ./demo_3_bpf.sh
 ```
-Full end-to-end: compile, verify, emit eBPF, load sandbox, execute with kernel enforcement.
+
+They correspond to the original research demonstrations:
+
+| Script | Original demonstration topic |
+|---|---|
+| `demo_1_ifc.sh` | Explicit and implicit information-flow checks |
+| `demo_2_z3.sh` | Z3-related verification experiment |
+| `demo_3_bpf.sh` | BPF code-generation experiment |
+
+These scripts are retained as historical development artifacts. Their printed descriptions include intended capabilities and should not be treated as evidence of completed BPF SMT verification, automatic BPF attachment, or end-to-end enforcement.
 
 ---
 
 ## Project Structure
 
-```
+```text
 telos-lang/
-├── telosc/                        # Rust compiler crate
+├── telosc/
 │   ├── src/
-│   │   ├── main.rs                # CLI entry point (new/check/verify/build)
-│   │   ├── parser.rs              # Telos lexer and recursive descent parser
-│   │   ├── typecheck.rs           # IFC lattice enforcement and type checking
+│   │   ├── main.rs
+│   │   ├── parser.rs
+│   │   ├── typecheck.rs
 │   │   ├── codegen/
-│   │   │   ├── mod.rs             # Codegen orchestrator
-│   │   │   ├── host.rs            # x86_64 host LLVM IR generation
-│   │   │   ├── bpf.rs             # BPF LLVM IR generation (LSM hooks)
-│   │   │   ├── xdp.rs             # XDP LLVM IR generation (NIC drops)
-│   │   │   ├── bootstrap.rs       # Fail-closed .init preamble synthesis
-│   │   │   ├── verify_smt.rs      # Z3 SMT formal verification engine
-│   │   │   ├── pipelock.rs        # MCP ringbuffer synchronization
-│   │   │   └── aarm_crypto.rs     # SipHash-2-4 forensic receipt generation
-│   │   └── heki/                  # Heki hypervisor integration module
+│   │   │   ├── mod.rs
+│   │   │   ├── host.rs
+│   │   │   ├── bpf.rs
+│   │   │   ├── xdp.rs
+│   │   │   ├── bootstrap.rs
+│   │   │   ├── verify_smt.rs
+│   │   │   ├── pipelock.rs
+│   │   │   └── aarm_crypto.rs
+│   │   └── heki/
 │   ├── tests/
-│   │   ├── hello_world.telos      # Showcase demonstration policy
-│   │   ├── e2e_policy.telos       # End-to-end intent + IFC + enforcement
-│   │   ├── ifc_fail.telos         # Explicit leak rejection test
-│   │   ├── ifc_implicit.telos     # Implicit leak (PDG) rejection test
-│   │   ├── declassify_pass.telos  # Whitelisted declassification test
-│   │   ├── declassify_fail.telos  # Blocked declassification test
-│   │   ├── loops_pass.telos       # Bounded loop verification
-│   │   ├── loops_fail.telos       # Unbounded loop rejection
-│   │   ├── intent_syntax.telos    # Intent block parsing test
-│   │   ├── pipelock_sync.telos    # MCP ringbuffer test
-│   │   └── cli_test.rs            # CLI integration tests
+│   │   ├── hello_world.telos
+│   │   ├── e2e_policy.telos
+│   │   ├── ifc_fail.telos
+│   │   ├── ifc_implicit.telos
+│   │   ├── declassify_pass.telos
+│   │   ├── declassify_fail.telos
+│   │   ├── loops_pass.telos
+│   │   ├── loops_fail.telos
+│   │   ├── intent_syntax.telos
+│   │   ├── pipelock_sync.telos
+│   │   └── cli_test.rs
 │   └── Cargo.toml
-├── demo_1_ifc.sh                  # IFC demonstration script
-├── demo_2_z3.sh                   # Z3 verification demonstration
-├── demo_3_bpf.sh                  # Full BPF sandbox demonstration
-├── THREAT_MODEL.md                # Formal security guarantees and limitations
-├── RELEASE_NOTES.md               # v0.1.0-rc1 release notes
+├── demo_1_ifc.sh
+├── demo_2_z3.sh
+├── demo_3_bpf.sh
+├── THREAT_MODEL.md
+├── RELEASE_NOTES.md
 └── README.md
 ```
 
 ---
 
-## Engineering Phases
+## Original Engineering Direction
+
+The project originally explored a broader compiler architecture built around the following stages.
 
 <details>
-<summary><b>Phase 1-3: Foundation</b> — Parser, IFC, and Host Codegen</summary>
+<summary><b>Frontend and Information Flow Control</b></summary>
 
-- Recursive descent parser for `.telos` files
-- IFC lattice with `Secret<T>`, `Public<T>`, `Tainted<T>` wrappers
-- Explicit and implicit leak detection via Program Dependence Graphs
-- Host-side x86_64 LLVM IR generation via `inkwell`
+- Lexer and recursive-descent parser for `.telos` files.
+- Typed abstract syntax tree.
+- `Secret`, `Tainted`, and `Public` security labels.
+- Explicit and implicit information-flow checking.
+- Intent declarations and policy-oriented source constructs.
 
 </details>
 
 <details>
-<summary><b>Phase 4-5: Kernel Sandbox</b> — BPF Codegen and Bootstrap</summary>
+<summary><b>LLVM and Kernel Code Generation</b></summary>
 
-- `BPF_PROG_TYPE_LSM` code generation targeting `socket_connect` and `file_open` hooks
-- Capability-to-map extraction for eBPF hash map population
-- Fail-closed `.init` bootstrap via `llvm.global_ctors`
-- `bpf(BPF_PROG_LOAD)` syscall synthesis in the ELF preamble
-
-</details>
-
-<details>
-<summary><b>Phase 6: Z3 Formal Verification</b></summary>
-
-- Bit-Vector modeling of all eBPF basic blocks
-- Division-by-zero, shift range, pointer bounds, and LSM return value constraints
-- SAT = abort, UNSAT = safe compilation path
+- Host-side LLVM code-generation experiments.
+- BPF LSM hook generation.
+- BPF map and ring-buffer structures.
+- Experimental XDP bridge generation.
+- Prototype bootstrap and embedding infrastructure.
 
 </details>
 
 <details>
-<summary><b>Phase 7: Cryptographic Declassification</b></summary>
+<summary><b>Constraint Checking</b></summary>
 
-- Compiler-whitelisted algorithms for `Secret` boundary crossing
-- SHA-256 and AES-GCM declassification support
-- All other boundary crossings are compile-time fatal errors
-
-</details>
-
-<details>
-<summary><b>Phase 8: AARM Forensic Receipts</b></summary>
-
-- Native SipHash-2-4 IR generation within the eBPF context
-- Tamper-evident forensic receipts for Autonomous Action Runtime Management compliance
+- Z3-backed IFC label constraints.
+- Experimental resource-state checking.
+- Research into applying SMT constraints to generated system code.
 
 </details>
 
 <details>
-<summary><b>Phase 9: Hyperion XDP Bridge</b></summary>
+<summary><b>Systems Integration Research</b></summary>
 
-- `BPF_PROG_TYPE_XDP` code generation for hardware-level NIC drops
-- Intercepts and drops unauthorized packets at the NIC driver level
-- Bypasses the kernel networking stack entirely for extreme performance
+- Pipelock event synchronization.
+- AARM forensic receipt experiments.
+- HEKI hypervisor-facing integration.
+- Exploration of compiler-to-kernel security interfaces.
 
 </details>
+
+The original dual-target architecture remains useful as a record of the project's research direction. It should not be confused with the implementation currently reached by the CLI.
 
 ---
 
-## Threat Model
+## Intended Architecture
 
-**What Telos v0.1 Guarantees:**
-- Complete Information Flow Control — `Secret` data cannot leak to `Public` sinks
-- Formal Memory Safety via Z3 — no undefined pointer offsets, bounded shift ranges
-- Fail-Closed Synchronization — binary self-aborts if kernel rejects the sandbox
+The broader design goal was to investigate a compiler that could eventually coordinate:
 
-**What Telos v0.1 Does Not Protect Against:**
-- Host-side denial of service / memory exhaustion (host code runs under standard Linux limits)
-- Declassification exploitability (compiler trusts intentional `declassify` calls)
-- Hardware / micro-architectural side channels (Spectre variants are out of scope)
+1. Application logic in a host execution environment.
+2. Security intent declarations in the source language.
+3. Kernel-level policy components generated through BPF.
+4. Constraint checking before code generation.
+5. A controlled initialization path for installing required enforcement components.
 
-See [THREAT_MODEL.md](THREAT_MODEL.md) for the full formal specification.
+The intended security model was to prevent application logic from proceeding when its required enforcement environment could not be established.
+
+The current repository does not complete this end-to-end design. The host and BPF paths remain separate experimental code-generation components.
 
 ---
 
-## Architecture and Interoperability Matrix
+## Threat Model and Limitations
 
-| Execution Layer | Sentinel Component | Primary Technology & Enforcement | Strategic Objective |
-|:------|:------|:------|:------|
-| Ring -1 (Hypervisor) | `sentinel-vmi` | AMD-V / NPT Guard / ARMv8 EL2 | Out-of-band Hypervisor Introspection, memory monitoring |
-| **Ring 0 (Compile)** | **`telos-lang`** | Rust / LLVM / Z3 SMT | Intent-to-eBPF compiler with formal verification |
-| Ring 0 (Runtime) | `telos-runtime` | eBPF-LSM | Intent correlation, Information Flow Control (IFC), and Taint Tracking |
-| Ring 0 (Runtime) | Sentinel RT | Seccomp / eBPF / io_uring | Host Intrusion Detection System (HIDS), Citadel recursive tracking |
-| Wire / Physical NIC | `hyperion-xdp` | XDP / eBPF | Wire-speed network drop and proxy enforcement |
+Telos explores compiler-assisted security mechanisms, but the current implementation does not establish production security guarantees.
+
+### Current research scope
+
+- Security-label checking for supported language constructs.
+- Explicit and control-context information-flow constraints.
+- Algorithm-name validation for declassification expressions.
+- Experimental resource-state constraints.
+- Prototype BPF LSM and XDP code generation.
+
+### Known limitations
+
+- The host code generator does not yet implement all language statements and expressions. In particular, several constructs such as declarations, assignments, conditionals, and loops are currently not lowered into equivalent host instructions.
+- The current `build` path targets RISC-V bare-metal output rather than a unified Linux host-plus-BPF executable.
+- The current build path passes an empty BPF-hook list to the bootstrap component.
+- BPF intent declarations are not yet translated into fully populated enforcement policies.
+- The BPF-specific SMT verification block is disabled.
+- The resource-state model covers a narrow set of operations and is not a general temporal-logic proof.
+- The declassification whitelist does not perform the named cryptographic transformation.
+- BPF and XDP code generation have not been established as production-ready enforcement mechanisms.
+- The repository does not provide a validated, end-to-end runtime deployment path.
+
+The prototype does not claim comprehensive memory safety, complete non-interference, protection against all kernel vulnerabilities, or resistance to hardware and microarchitectural side channels.
+
+See [THREAT_MODEL.md](THREAT_MODEL.md) for the original threat-model document. Its broader guarantee statements should be read in the context of the implementation limitations described above.
+
+---
+
+## Related Systems Research
+
+Telos Lang was developed in the context of a broader systems-security research portfolio.
+
+The following projects explore related areas, but they are separate repositories and should not be understood as a single production-integrated system.
+
+| Project | Research area |
+|---|---|
+| [Atlas](https://github.com/nevinshine/atlas) | Experimental operating-system development |
+| [Sentinel Runtime](https://github.com/nevinshine/sentinel-runtime) | Runtime security, Seccomp, and eBPF LSM |
+| [Sentinel-CC](https://github.com/nevinshine/sentinel-cc) | Compiler-assisted execution integrity |
+| [Sentinel VMI](https://github.com/nevinshine/sentinel-vmi) | Virtual-machine introspection and memory monitoring |
+| [Hyperion XDP](https://github.com/nevinshine/hyperion-xdp) | eBPF/XDP network dataplane research |
+| [Telos Runtime](https://github.com/nevinshine/telos-runtime) | AI-agent runtime security research |
 
 ---
 
 ## Development
 
+From the compiler directory:
+
 ```bash
 cd telosc
 
-cargo check             # Type-check without building
-cargo build             # Build the compiler
-cargo test              # Run all tests (IFC, loops, declassify, CLI)
-cargo test -- --nocapture  # Tests with stdout visible
-sudo cargo run tests/hello_world.telos  # Full end-to-end demo
+# Check the Rust project
+cargo check
+
+# Build the compiler
+cargo build
+
+# Run the test suite
+cargo test
+
+# Show test output
+cargo test -- --nocapture
 ```
+
+Test results depend on the local LLVM toolchain and build environment. No production-readiness claim is made by the presence of these tests.
 
 ---
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
 
 ---
 
 <p align="center">
-  <b>Telos Lang</b> — <em>Because intent should be the perimeter.</em>
+  <b>Telos Lang</b> — <em>Exploring the boundary between language design and systems security.</em>
 </p>
